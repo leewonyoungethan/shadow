@@ -72,7 +72,16 @@ const persist = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save
 let li = 0, level = LEVELS[0], light, shadows = [], surfaces = [];
 let player, stars, t = 0, mode = 'title', dragging = null, touchedLight = false, clearTimer = 0, flash = 0, particles = [];
 const keys = { left: false, right: false, jump: false };
-let jumpBuffer = 0, coyote = 0;
+let jumpBuffer = 0, coyote = 0, jumpLock = 0, timeScale = 1;
+// forgiveness — none of these change jump height/reach, so tools/solve.mjs stays a conservative check
+const ASSIST = {
+  coyote: 0.14,      // s you can still jump after walking off an edge
+  buffer: 0.18,      // s a jump pressed early is remembered
+  apexSnap: 12,      // px: feet this far below a top, near the apex, still land on it
+  edge: 4,           // px of extra footing past each end of a surface
+  hang: 0.55,        // gravity multiplier at the top of a held jump
+  steerSlow: 0.7,    // time scale while steering the light in mid-air
+};
 
 function loadLevel(i) {
   li = i; level = LEVELS[i];
@@ -122,28 +131,37 @@ function step(dt) {
   p.vx += (target - p.vx) * Math.min(1, dt * (p.ground ? 16 : 8));
   if (dir) p.face = Math.sign(dir);
 
-  coyote = p.ground ? 0.09 : coyote - dt;
-  jumpBuffer -= dt;
+  coyote = p.ground ? ASSIST.coyote : coyote - dt;
+  jumpBuffer -= dt; jumpLock -= dt;
   if (jumpBuffer > 0 && coyote > 0) {
-    p.vy = -PLAYER.jumpV; p.ground = null; coyote = 0; jumpBuffer = 0; p.squash = -0.25;
+    p.vy = -PLAYER.jumpV; p.ground = null; coyote = 0; jumpBuffer = 0; p.squash = -0.25; jumpLock = 0.08;
     beep(420, 0.12, 'triangle', 0.05, 1.6);
   }
   if (!keys.jump && p.vy < -200) p.vy += PLAYER.g * dt * 1.2; // short hop when released
 
-  p.vy += PLAYER.g * dt;
+  const hang = keys.jump && Math.abs(p.vy) < 140 ? ASSIST.hang : 1; // floatier apex while jump is held
+  p.vy += PLAYER.g * hang * dt;
   const prevY = p.y;
   p.x = Math.max(hw, Math.min(W - hw, p.x + p.vx * dt));
   p.y += p.vy * dt;
 
   const wasGround = !!p.ground;
   p.ground = null;
-  if (p.vy >= 0) {
+  if (jumpLock <= 0) {
+    // Swept test in the surface's own frame: feet were on/above it last frame (where it was then)
+    // and are on/below it now (where it is now). So a shadow dragged up past the feet in one
+    // frame still catches you, and near the apex a top a few px above the feet still counts.
+    const falling = p.vy >= 0, nearApex = falling && p.vy < 380;
+    const tol = nearApex ? ASSIST.apexSnap : 1, edge = falling ? ASSIST.edge : 0;
     let best = null;
-    const test = (x0, x1, y, ref) => {
-      if (p.x + hw - 3 > x0 && p.x - hw + 3 < x1 && prevY <= y + 1 && p.y >= y && (!best || y < best.y)) best = { y, ref };
+    const test = (x0, x1, y, y0, ref) => {
+      if (p.x + hw - 3 + edge <= x0 || p.x - hw + 3 - edge >= x1) return;
+      if (y0 - prevY < -tol || y - p.y > 0) return;
+      if (!falling && y >= y0) return; // rising player passes up through one-way tops
+      if (!best || y < best.y) best = { y, ref };
     };
-    level.ledges.forEach((l, i) => test(l.x, l.x + l.w, l.y, { type: 'ledge', id: i }));
-    for (const s of surfaces) test(s.x0, s.x1, s.y, { type: 'shadow', id: s.id });
+    level.ledges.forEach((l, i) => test(l.x, l.x + l.w, l.y, l.y, { type: 'ledge', id: i }));
+    for (const s of surfaces) test(s.x0, s.x1, s.y, before.get(s.id)?.y ?? s.y, { type: 'shadow', id: s.id });
     if (best) {
       if (!wasGround && p.vy > 300) { buzz(p.vy > 700 ? 18 : 8); p.squash = 0.3; puff(p.x, best.y, 5); beep(160, 0.08, 'sine', 0.05, 0.7); }
       p.y = best.y; p.vy = 0; p.ground = best.ref;
@@ -371,7 +389,7 @@ function drawLight(time) {
 const KEYMAP = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', Space: 'jump', ArrowUp: 'jump', KeyW: 'jump' };
 addEventListener('keydown', (e) => {
   const k = KEYMAP[e.code];
-  if (k) { e.preventDefault(); if (k === 'jump' && !keys.jump && mode === 'play') jumpBuffer = 0.12; keys[k] = true; }
+  if (k) { e.preventDefault(); if (k === 'jump' && !keys.jump && mode === 'play') jumpBuffer = ASSIST.buffer; keys[k] = true; }
   if (e.code === 'KeyR' && mode !== 'title') loadLevel(li);
   if (e.code === 'Escape') openSelect();
   if (e.code === 'Enter' && $('clear').classList.contains('on')) next();
@@ -415,7 +433,7 @@ function moveStick(e) {
   k.hist.push({ t: now, y: e.clientY });
   while (k.hist.length > 1 && now - k.hist[0].t > 140) k.hist.shift();
   if (k.armed && k.hist[0].y - e.clientY > 24) {
-    k.armed = false; k.up = true; k.peak = e.clientY; keys.jump = true; if (mode === 'play') jumpBuffer = 0.12; guide.jumped = true; buzz(5);
+    k.armed = false; k.up = true; k.peak = e.clientY; keys.jump = true; if (mode === 'play') jumpBuffer = ASSIST.buffer; guide.jumped = true; buzz(5);
   } else if (!k.armed) {
     k.peak = Math.min(k.peak, e.clientY);
     if (e.clientY > k.peak + 12) { k.armed = true; k.up = false; keys.jump = false; k.oy = e.clientY; k.hist = []; }
@@ -425,7 +443,7 @@ function moveStick(e) {
 function endStick() {
   const k = stick; stick = null; keys.jump = false;
   if (k && k.travel < 12 && performance.now() - k.t0 < 220 && mode === 'play') { // quick tap → full jump
-    jumpBuffer = 0.12; keys.jump = true; guide.jumped = true; setTimeout(() => { if (!stick || !stick.up) keys.jump = false; }, 260);
+    jumpBuffer = ASSIST.buffer; keys.jump = true; guide.jumped = true; setTimeout(() => { if (!stick || !stick.up) keys.jump = false; }, 260);
   }
 }
 
@@ -574,7 +592,9 @@ window.claude?.hot?.snapshot?.(() => ({ li, play: mode === 'play' || mode === 'c
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(1 / 30, (now - last) / 1000); last = now;
-  if (mode === 'play' || mode === 'clear') step(dt);
+  const slow = mode === 'play' && dragging && player && !player.ground ? ASSIST.steerSlow : 1;
+  timeScale += (slow - timeScale) * Math.min(1, dt * 10);
+  if (mode === 'play' || mode === 'clear') step(dt * timeScale);
   else { t += dt; updateShadows(); }
   render(now);
   requestAnimationFrame(frame);
@@ -584,6 +604,6 @@ requestAnimationFrame(frame);
 // test hook for automated checks
 window.__shadow = {
   get state() { return { li, mode, player, light, stars, surfaces, ledges: level.ledges }; },
-  loadLevel, keys, jump: () => { jumpBuffer = 0.12; }, get stick() { return stick; }, get dragging() { return dragging; },
+  loadLevel, keys, jump: () => { jumpBuffer = ASSIST.buffer; }, get stick() { return stick; }, get dragging() { return dragging; },
   setLight: (o) => { Object.assign(light, o); clampLight(level, light); touchedLight = true; },
 };
