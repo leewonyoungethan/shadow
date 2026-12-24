@@ -77,8 +77,11 @@ let jumpBuffer = 0, coyote = 0, jumpLock = 0, timeScale = 1;
 const ASSIST = {
   coyote: 0.14,      // s you can still jump after walking off an edge
   buffer: 0.18,      // s a jump pressed early is remembered
-  apexSnap: 12,      // px: feet this far below a top, near the apex, still land on it
-  edge: 4,           // px of extra footing past each end of a surface
+  apexSnap: 18,      // px: feet this far below a top, near the apex / early fall, still land on it
+  apexVy: 560,       // ...as long as the fall is slower than this (px/s)
+  edge: 8,           // px of extra footing past each end of a surface
+  dropCatch: 2,      // px: a shadow sinking away under falling feet still catches them
+  airControl: 12,    // horizontal steering strength in the air (ground is 16)
   hang: 0.55,        // gravity multiplier at the top of a held jump
   steerSlow: 0.7,    // time scale while steering the light in mid-air
 };
@@ -128,7 +131,7 @@ function step(dt) {
 
   const dir = stick && Math.abs(stick.axis) > 0 ? stick.axis : (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
   const target = dir * PLAYER.speed;
-  p.vx += (target - p.vx) * Math.min(1, dt * (p.ground ? 16 : 8));
+  p.vx += (target - p.vx) * Math.min(1, dt * (p.ground ? 16 : ASSIST.airControl));
   if (dir) p.face = Math.sign(dir);
 
   coyote = p.ground ? ASSIST.coyote : coyote - dt;
@@ -151,12 +154,14 @@ function step(dt) {
     // Swept test in the surface's own frame: feet were on/above it last frame (where it was then)
     // and are on/below it now (where it is now). So a shadow dragged up past the feet in one
     // frame still catches you, and near the apex a top a few px above the feet still counts.
-    const falling = p.vy >= 0, nearApex = falling && p.vy < 380;
+    const falling = p.vy >= 0, nearApex = falling && p.vy < ASSIST.apexVy;
     const tol = nearApex ? ASSIST.apexSnap : 1, edge = falling ? ASSIST.edge : 0;
     let best = null;
     const test = (x0, x1, y, y0, ref) => {
       if (p.x + hw - 3 + edge <= x0 || p.x - hw + 3 - edge >= x1) return;
-      if (y0 - prevY < -tol || y - p.y > 0) return;
+      // a top that sank this frame (light moved) is followed down instead of slipping away
+      const sink = falling && y > y0 ? y - y0 + ASSIST.dropCatch : 0;
+      if (y0 - prevY < -tol || y - p.y > sink) return;
       if (!falling && y >= y0) return; // rising player passes up through one-way tops
       if (!best || y < best.y) best = { y, ref };
     };
@@ -354,6 +359,23 @@ function drawPlayer() {
   ctx.restore();
 }
 
+// ghost hand that shows the first drag, shortly after a stage starts and nobody touched the light
+function drawDemo(L, time) {
+  const tgt = level.light.type === 'lamp' ? { x: level.demo[0], y: level.demo[1] } : sunPos({ ...level.light, a: level.demo[0] });
+  const k = ((time / 1800) % 1), e = k < 0.15 ? 0 : k > 0.75 ? 1 : (k - 0.15) / 0.6, s = e * e * (3 - 2 * e);
+  const x = L.x + (tgt.x - L.x) * s, y = L.y + (tgt.y - L.y) * s, fade = k > 0.85 ? (1 - k) / 0.15 : Math.min(1, k / 0.1);
+  ctx.save(); ctx.globalAlpha = 0.75 * fade;
+  ctx.strokeStyle = 'rgba(255,240,210,0.5)'; ctx.setLineDash([4, 6]); ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(L.x, L.y); ctx.lineTo(x, y); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = 'rgba(255,244,222,0.9)'; ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 6 * dpr * scale;
+  ctx.strokeStyle = 'rgba(40,28,36,0.85)'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.roundRect(x + 2, y + 18, 18, 30, 8); ctx.fill(); ctx.stroke(); // finger
+  ctx.beginPath(); ctx.arc(x + 11, y + 14, 12, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); // fingertip
+  ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(255,244,222,0.8)'; ctx.lineWidth = 2; // press ripple at the start
+  if (s < 0.05) { ctx.beginPath(); ctx.arc(x, y, 16 + k * 60, 0, Math.PI * 2); ctx.stroke(); }
+  ctx.restore();
+}
+
 function drawLight(time) {
   const L = lightOrigin();
   ctx.save();
@@ -377,6 +399,7 @@ function drawLight(time) {
     ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(255,220,150,0.7)'; ctx.lineWidth = 2;
     for (let i = 0; i < 10; i++) { const a = i / 10 * Math.PI * 2 + time / 3000; ctx.beginPath(); ctx.moveTo(L.x + Math.cos(a) * 28, L.y + Math.sin(a) * 28); ctx.lineTo(L.x + Math.cos(a) * 36, L.y + Math.sin(a) * 36); ctx.stroke(); }
   }
+  if (!touchedLight && mode === 'play' && level.demo && t > 2) drawDemo(L, time);
   if (!touchedLight && mode === 'play') { // "drag me" pulse until the player first moves the light
     const k = (time / 1200) % 1;
     ctx.shadowBlur = 0; ctx.strokeStyle = `rgba(255,240,200,${0.7 * (1 - k)})`; ctx.lineWidth = 2;
@@ -568,7 +591,10 @@ function openSelect() {
   $('select').classList.add('on');
 }
 function next() { if (li === LEVELS.length - 1) openSelect(); else loadLevel(li + 1); }
-$('btnPlay').onclick = () => loadLevel(Math.min(save.unlocked, LEVELS.length - 1));
+const startGame = () => loadLevel(Math.min(save.unlocked, LEVELS.length - 1));
+$('btnPlay').onclick = startGame;
+$('title').addEventListener('click', (e) => { if (!e.target.closest('#btnSelect')) startGame(); });
+addEventListener('keydown', (e) => { if (mode === 'title' && !e.repeat && e.code !== 'Tab') { e.preventDefault(); e.stopImmediatePropagation(); startGame(); } }, true);
 $('btnSelect').onclick = openSelect;
 $('btnBack').onclick = () => { $('select').classList.remove('on'); if (player) mode = 'play'; else $('title').classList.add('on'); };
 $('btnMenu').onclick = openSelect;

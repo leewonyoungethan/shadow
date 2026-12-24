@@ -16,6 +16,7 @@ export const LEVELS = [
     name: '등불 하나',
     hint: '등불을 끌어 보세요. 그림자 위로만 걸을 수 있어요.',
     light: { type: 'lamp', D: 400, x: 190, y: 110, region: [120, 60, 880, 380] },
+    demo: [480, 370],
     ledges: [{ x: 0, y: 420, w: 200 }, { x: 800, y: 420, w: 200 }],
     objects: [{ x: 380, y: 392, w: 240, h: 16, d: 250, kind: 'plank' }],
     stars: [{ x: 500, y: 350 }],
@@ -36,6 +37,7 @@ export const LEVELS = [
     name: '해의 각도',
     hint: '해는 그림자를 키우지 않고 밀어낼 뿐이에요. 해를 하늘 위로 끌어 보세요.',
     light: { type: 'sun', cx: 500, cy: 620, r: 560, a: 1.86 * Math.PI, range: [1.08 * Math.PI, 1.92 * Math.PI] },
+    demo: [1.2 * Math.PI],
     ledges: [{ x: 0, y: 440, w: 160 }, { x: 840, y: 440, w: 160 }],
     objects: [
       { x: 170, y: 330, w: 162, h: 14, d: 100, kind: 'plank' },
